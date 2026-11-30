@@ -1491,6 +1491,7 @@
         .help-overlay.visible .help-modal { transform: translateY(0); }
         /* v73: ⚙ Settings rows */
         .set-row { padding: 10px 16px 2px; }
+        .set-sub { padding: 10px 16px 0; font-size: 11px; font-weight: 700; color: #8E919D; }
         .set-hint { padding: 6px 16px 12px; font-size: 11px; line-height: 1.5; color: #718096; }
         body.dark-mode .set-hint { color: #A0AEC0; }
         .set-slider-row { display: flex; align-items: center; gap: 10px; }
@@ -1667,6 +1668,8 @@
             .mushaf-nav { width: 28px; }
             .mushaf-float-close { width: 28px; }
         }
+        /* v96: SVG toolbar icons (slider position, play / pause) */
+        .mushaf-nav svg { display: block; width: 16px; height: 16px; margin: 0 auto; pointer-events: none; }
     </style>
 </head>
 <body>
@@ -1790,10 +1793,10 @@
         <div class="mushaf-float-header" id="mushaf-drag">
             <button type="button" class="mushaf-nav" id="mushaf-help-btn" onclick="openHelp()" title="Help &amp; hotkeys" aria-label="Help and hotkeys">❓</button>
             <div class="mushaf-float-title" id="mushaf-info">Loading…</div>
-            <button class="mushaf-nav" id="mushaf-play" onclick="mushafTogglePlay()" aria-label="Play or pause" title="Play / pause">▶</button>
+            <button class="mushaf-nav" id="mushaf-play" onclick="mushafTogglePlay()" aria-label="Play" title="Play"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 5.2v13.6a1 1 0 0 0 1.52.85l10.9-6.8a1 1 0 0 0 0-1.7L9.52 4.35A1 1 0 0 0 8 5.2z"/></svg></button>
             <button class="mushaf-nav" id="mushaf-style-btn" onclick="toggleMushafStyle()" aria-label="Toggle page style" title="Plain text — tap to switch">⬛</button>
             <button class="mushaf-nav" id="mushaf-theme-btn" onclick="toggleTheme()" aria-label="Toggle night mode" title="Night mode">🌙</button>
-            <button class="mushaf-nav" id="mushaf-slider-btn" onclick="cycleSliderPos()" aria-label="Move the reveal slider" title="Reveal slider: bottom middle (tap to move)">⬇</button>
+            <button class="mushaf-nav" id="mushaf-slider-btn" onclick="cycleSliderPos()" aria-label="Move the reveal slider" title="Reveal slider: bottom middle (tap to move)"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5v14.5M6 13l6 6 6-6"/></svg></button>
             <button class="mushaf-nav" id="mushaf-fit-btn" onclick="cyclePageFit()" aria-label="Page width" title="Page width: Balanced (tap to change)">▭</button>
             <button class="mushaf-float-close" id="mushaf-close" onclick="toggleMushaf()" aria-label="Close Mushaf">✕</button>
         </div>
@@ -1859,7 +1862,17 @@
 
 <script>
     // --- Build version badge (mirrors sw.js CACHE name; bump both on release) ---
-    const APP_VERSION = 'v95';
+    const APP_VERSION = 'v96';
+    // v96: the toolbar icons that used to be text characters (⬇ ⏸) rendered as colour emoji
+    // boxes on iPhone/iPad while their siblings (↙ ↘ ▶) stayed plain. These are drawn as
+    // SVG instead, white (currentColor) and the same size, so they match on every device.
+    const ICON_SVG = {
+        arrowDown: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5v14.5M6 13l6 6 6-6"/></svg>',
+        arrowDownLeft: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 6.5 6.5 17.5M6.5 9.5v8h8"/></svg>',
+        arrowDownRight: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5l11 11M17.5 9.5v8h-8"/></svg>',
+        play: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 5.2v13.6a1 1 0 0 0 1.52.85l10.9-6.8a1 1 0 0 0 0-1.7L9.52 4.35A1 1 0 0 0 8 5.2z"/></svg>',
+        pause: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor"><rect x="6.2" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.6" y="5" width="4.2" height="14" rx="1.2"/></svg>'
+    };
     (function () {
         const b = document.getElementById('version-badge');
         if (b) b.textContent = APP_VERSION;
@@ -2142,6 +2155,19 @@
     // edge whatever the shape. Whatever the page does not use becomes margin, and the
     // margins are reveal-one-by-one tap targets.
     const MUSHAF_BALANCED_STRETCH = 1.2;
+    // v96: what a tap ON the cloze does. 'toggle' (default): a covered ayah reveals, a
+    // revealed one covers again. 'split': the cloze is divided down the middle of the page;
+    // the LEFT half steps forward and the RIGHT half steps back, by qpTapStep:
+    // 'ayah' (Space / Page Up), 'line' (V / B) or 'half' (F / G). Taps outside the cloze
+    // still reveal one whole ayah. Both remembered per device.
+    let qpTapMode = (function () {
+        try { return localStorage.getItem('qp_tap_mode') === 'split' ? 'split' : 'toggle'; }
+        catch (e) { return 'toggle'; }
+    })();
+    let qpTapStep = (function () {
+        try { const v = localStorage.getItem('qp_tap_step'); return ['ayah', 'line', 'half'].includes(v) ? v : 'ayah'; }
+        catch (e) { return 'ayah'; }
+    })();
     let qpPageFit = (function () {
         try { const v = localStorage.getItem('qp_page_fit'); return ['natural', 'balanced', 'fill'].includes(v) ? v : 'balanced'; }
         catch (e) { return 'balanced'; }
@@ -2630,7 +2656,7 @@
             for (const vkey of Object.keys(verseRects)) {
                 for (const [x, y, w, h] of verseRects[vkey]) {
                     const isLast = y >= bLastY - 1;
-                    coversHtml += `<span class="mf-verse${isLast ? ' mf-lastline' : ''}" data-vkey="${vkey}" onclick="toggleVerseCloze(this)"
+                    coversHtml += `<span class="mf-verse${isLast ? ' mf-lastline' : ''}" data-vkey="${vkey}" onclick="verseTap(event, this)"
                         style="position:absolute;left:${(x / iw * 100).toFixed(3)}%;top:${(y / ih * 100).toFixed(3)}%;width:${(w / iw * 100).toFixed(3)}%;height:${(h / ih * 100).toFixed(3)}%;">
                         <span class="mf-cover">${toArabicDigits(vkey.split(':')[1])}</span></span>`;
                 }
@@ -2734,7 +2760,7 @@
             <div class="mf-reveal-row"><input type="range" class="mf-reveal-slider" min="0" max="100" value="${mushafRevealPct}" aria-label="Reveal cloze gradually"></div>
             <div class="mf-below">
                 <div class="mf-foot">
-                    <span class="mf-foot-hint">👆 Tap outside the cloze to reveal one by one</span>
+                    <span class="mf-foot-hint" id="mf-foot-hint">${tapHintHtml()}</span>
                 </div>
             </div>`;
         updateModeBtns();
@@ -2748,9 +2774,9 @@
     // vertical 'left' / 'right' rails become the horizontal left / right positions.
     const SLIDER_POS_ORDER = ['center', 'left', 'right'];
     const SLIDER_POS_INFO = {
-        center: { icon: '⬇', label: 'bottom middle' },
-        left:   { icon: '↙', label: 'bottom left' },
-        right:  { icon: '↘', label: 'bottom right' }
+        center: { icon: 'arrowDown',      label: 'bottom middle' },
+        left:   { icon: 'arrowDownLeft',  label: 'bottom left' },
+        right:  { icon: 'arrowDownRight', label: 'bottom right' }
     };
     let mushafSliderPos = (() => {
         let v = 'center';
@@ -2763,7 +2789,7 @@
         const b = document.getElementById('mushaf-slider-btn');
         if (!b) return;
         const info = SLIDER_POS_INFO[mushafSliderPos];
-        b.textContent = info.icon;
+        b.innerHTML = ICON_SVG[info.icon];
         b.title = 'Reveal slider: ' + info.label + ' (tap to move it)';
         b.setAttribute('aria-label', 'Move the reveal slider (now ' + info.label + ')');
     }
@@ -2856,7 +2882,7 @@
                 // cover ends at the emblem — never bleeds into the next verse.
                 // (no whitespace/newlines inside the span: they'd extend the box)
                 lineHtml += (first ? '' : ' ') +
-                    `<span class="mf-verse" data-vkey="${curVerse}" onclick="toggleVerseCloze(this)">${frag}<span class="mf-cover">${toArabicDigits(curVerse.split(':')[1])}</span></span>`;
+                    `<span class="mf-verse" data-vkey="${curVerse}" onclick="verseTap(event, this)">${frag}<span class="mf-cover">${toArabicDigits(curVerse.split(':')[1])}</span></span>`;
                 first = false;
                 frag = '';
             }
@@ -3502,7 +3528,10 @@
 
     function mushafSyncPlayBtn() {
         const mb = document.getElementById('mushaf-play');
-        if (mb) mb.textContent = isPlaying ? '⏸' : '▶';
+        if (!mb) return;
+        mb.innerHTML = ICON_SVG[isPlaying ? 'pause' : 'play'];
+        mb.title = isPlaying ? 'Pause' : 'Play';
+        mb.setAttribute('aria-label', isPlaying ? 'Pause' : 'Play');
     }
 
     // The mushaf follows the selection (any mode) and playback while visible
@@ -3562,6 +3591,64 @@
     // toolbar button: Natural -> Balanced -> Fill -> Natural
     function cyclePageFit() {
         setPageFit(PAGE_FIT_ORDER[(PAGE_FIT_ORDER.indexOf(qpPageFit) + 1) % PAGE_FIT_ORDER.length]);
+    }
+
+    // ── v96: tapping the cloze ─────────────────────────────────────────────────────
+    const TAP_STEP_WORDS = { ayah: 'one ayah', line: 'one line', half: 'half a line' };
+
+    function tapHintHtml() {
+        if (qpTapMode !== 'split') return '👆 Tap outside the cloze to reveal one by one';
+        return `👆 Cloze: left half reveals, right half re-covers ${TAP_STEP_WORDS[qpTapStep]}`
+             + '<br>Tap outside the cloze to reveal the next ayah';
+    }
+
+    function updateTapHint() {
+        const h = document.getElementById('mf-foot-hint');
+        if (h) h.innerHTML = tapHintHtml();
+    }
+
+    // A tap ON an ayah bar. Toggle mode: reveal / re-cover that ayah (as before).
+    // Split mode: which side of the page's centre line was tapped decides the direction;
+    // the tapped ayah and whether it is covered do not matter.
+    function verseTap(ev, el) {
+        if (qpTapMode !== 'split') { toggleVerseCloze(el); return; }
+        const rs = [...document.querySelectorAll('#mushaf-page .mf-verse')]
+            .map(v => v.getBoundingClientRect()).filter(r => r.width > 0);
+        const mid = rs.length
+            ? (Math.min(...rs.map(r => r.left)) + Math.max(...rs.map(r => r.right))) / 2
+            : window.innerWidth / 2;
+        clozeTapStep(ev.clientX < mid ? 1 : -1);
+    }
+
+    // dir > 0 = forward (left half), dir < 0 = back (right half), by the chosen step
+    function clozeTapStep(dir) {
+        if (qpTapStep === 'line') return mushafLineStep(dir, false);   // V / B
+        if (qpTapStep === 'half') return mushafLineStep(dir, true);    // F / G
+        if (dir > 0) mushafRevealNext();                               // Space
+        else mushafClozePrev();                                        // Page Up (nothing when all covered)
+    }
+
+    function syncTapModeUI() {
+        document.querySelectorAll('#tap-mode-seg .seg-option').forEach(b =>
+            b.classList.toggle('selected', b.dataset.mode === qpTapMode));
+        document.querySelectorAll('#tap-step-seg .seg-option').forEach(b =>
+            b.classList.toggle('selected', b.dataset.step === qpTapStep));
+        const row = document.getElementById('tap-step-row');
+        if (row) row.style.display = qpTapMode === 'split' ? '' : 'none';
+    }
+
+    function setTapMode(m) {
+        qpTapMode = m === 'split' ? 'split' : 'toggle';
+        try { localStorage.setItem('qp_tap_mode', qpTapMode); } catch (e) {}
+        syncTapModeUI();
+        updateTapHint();
+    }
+
+    function setTapStep(v) {
+        qpTapStep = ['ayah', 'line', 'half'].includes(v) ? v : 'ayah';
+        try { localStorage.setItem('qp_tap_step', qpTapStep); } catch (e) {}
+        syncTapModeUI();
+        updateTapHint();
     }
 
     function setPageFit(v) {
@@ -5249,6 +5336,25 @@
                 </div>
                 <div class="set-hint">Natural keeps the page's true shape. Balanced stretches it a little (up to 20%) to use the width. Fill runs it edge to edge, which looks wide on tablets. Space beside the page is a tap area that reveals one by one.</div>
             </div>
+            <div class="help-section"><div class="help-title">Tapping the cloze</div>
+                <div class="set-row">
+                    <div class="segmented-control" id="tap-mode-seg">
+                        <button class="seg-option selected" data-mode="toggle" onclick="setTapMode('toggle')">Toggle ayah</button>
+                        <button class="seg-option" data-mode="split" onclick="setTapMode('split')">Left / right</button>
+                    </div>
+                </div>
+                <div id="tap-step-row" style="display:none">
+                    <div class="set-sub">Each tap moves by</div>
+                    <div class="set-row">
+                        <div class="segmented-control" id="tap-step-seg">
+                            <button class="seg-option selected" data-step="ayah" onclick="setTapStep('ayah')">Ayah</button>
+                            <button class="seg-option" data-step="line" onclick="setTapStep('line')">Line</button>
+                            <button class="seg-option" data-step="half" onclick="setTapStep('half')">Half line</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="set-hint">Toggle ayah: tap a covered ayah to reveal it, tap a revealed one to cover it again. Left / right: the left half of the cloze reveals forward and the right half re-covers backward, by one ayah (like Space / Page Up), one line (V / B) or half a line (F / G). Taps outside the cloze always reveal the next ayah.</div>
+            </div>
             <div class="help-section"><div class="help-title">Reveal slider length</div>
                 <div class="set-row set-slider-row">
                     <input type="range" id="set-slider-len" min="20" max="100" step="1" value="33"
@@ -5299,6 +5405,7 @@
                 <div class="help-row"><code>Space</code><span>Reveal the whole next ayah</span></div>
                 <div class="help-row"><code>V / B</code><span>Reveal / re-cover one LINE of the ayah (when the whole page is revealed, V re-clozes it)</span></div>
                 <div class="help-row"><code>F / G</code><span>Reveal / re-cover HALF a line (same end-of-page loop as V)</span></div>
+                <div class="help-row"><code>tap the cloze</code><span>Reveal / cover that ayah — or, with Settings › Tapping the cloze › Left / right: left half reveals, right half re-covers</span></div>
                 <div class="help-row"><code>▼ / ▲</code><span>Cloze verses from top / bottom</span></div>
                 <div class="help-row"><code>M</code><span>Cloze everything except the middle band</span></div>
                 <div class="help-row"><code>H</code><span>Reveal verse heads (first 1/6)</span></div>
@@ -5332,6 +5439,7 @@
         setSliderLen(mushafSliderLen, false);
         syncMainViewUI();
         syncPageFitUI();
+        syncTapModeUI();
     }
     function closeSettings() {
         const o = document.getElementById('settings-overlay');
