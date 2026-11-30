@@ -1798,6 +1798,7 @@
             <button class="mushaf-nav" id="mushaf-theme-btn" onclick="toggleTheme()" aria-label="Toggle night mode" title="Night mode">🌙</button>
             <button class="mushaf-nav" id="mushaf-slider-btn" onclick="cycleSliderPos()" aria-label="Move the reveal slider" title="Reveal slider: bottom middle (tap to move)"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5v14.5M6 13l6 6 6-6"/></svg></button>
             <button class="mushaf-nav" id="mushaf-fit-btn" onclick="cyclePageFit()" aria-label="Page width" title="Page width: Balanced (tap to change)">▭</button>
+            <button class="mushaf-nav" id="mushaf-tap-btn" onclick="cycleTapMode()" aria-label="Tapping the cloze" title="Tapping the cloze: toggle the ayah (tap to change)"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="10" rx="5"/><circle cx="16.5" cy="12" r="2.6" fill="currentColor" stroke="none"/></svg></button>
             <button class="mushaf-float-close" id="mushaf-close" onclick="toggleMushaf()" aria-label="Close Mushaf">✕</button>
         </div>
         <div class="mushaf-float-controls">
@@ -1862,7 +1863,7 @@
 
 <script>
     // --- Build version badge (mirrors sw.js CACHE name; bump both on release) ---
-    const APP_VERSION = 'v96';
+    const APP_VERSION = 'v97';
     // v96: the toolbar icons that used to be text characters (⬇ ⏸) rendered as colour emoji
     // boxes on iPhone/iPad while their siblings (↙ ↘ ▶) stayed plain. These are drawn as
     // SVG instead, white (currentColor) and the same size, so they match on every device.
@@ -1870,6 +1871,10 @@
         arrowDown: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5v14.5M6 13l6 6 6-6"/></svg>',
         arrowDownLeft: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 6.5 6.5 17.5M6.5 9.5v8h8"/></svg>',
         arrowDownRight: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 6.5l11 11M17.5 9.5v8h-8"/></svg>',
+        tapToggle: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="10" rx="5"/><circle cx="16.5" cy="12" r="2.6" fill="currentColor" stroke="none"/></svg>',
+        tapAyah: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v17" stroke-width="1.8" stroke-dasharray="1.5 3"/><path d="M4 7h5M15 7h5M4 12h5M15 12h5M4 17h5M15 17h5"/></svg>',
+        tapLine: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v17" stroke-width="1.8" stroke-dasharray="1.5 3"/><path d="M4 12h5M15 12h5"/></svg>',
+        tapHalf: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v17" stroke-width="1.8" stroke-dasharray="1.5 3"/><path d="M15 12h5"/></svg>',
         play: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 5.2v13.6a1 1 0 0 0 1.52.85l10.9-6.8a1 1 0 0 0 0-1.7L9.52 4.35A1 1 0 0 0 8 5.2z"/></svg>',
         pause: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor"><rect x="6.2" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.6" y="5" width="4.2" height="14" rx="1.2"/></svg>'
     };
@@ -3635,6 +3640,33 @@
             b.classList.toggle('selected', b.dataset.step === qpTapStep));
         const row = document.getElementById('tap-step-row');
         if (row) row.style.display = qpTapMode === 'split' ? '' : 'none';
+        // v97: toolbar button shows the same choice
+        const btn = document.getElementById('mushaf-tap-btn');
+        if (btn) {
+            const st = qpTapMode === 'split' ? qpTapStep : 'toggle';
+            const info = TAP_STATE_INFO[st];
+            btn.innerHTML = ICON_SVG[info.icon];
+            btn.title = 'Tapping the cloze: ' + info.label + ' (tap to change)';
+            btn.setAttribute('aria-label', 'Tapping the cloze: ' + info.label + '. Tap to change.');
+        }
+    }
+
+    // v97: toolbar button cycles every option of "Tapping the cloze":
+    // toggle -> left / right by ayah -> by line -> by half line -> toggle
+    const TAP_STATE_ORDER = ['toggle', 'ayah', 'line', 'half'];
+    const TAP_STATE_INFO = {
+        toggle: { icon: 'tapToggle', label: 'toggle the ayah' },
+        ayah:   { icon: 'tapAyah',   label: 'left / right, one ayah' },
+        line:   { icon: 'tapLine',   label: 'left / right, one line' },
+        half:   { icon: 'tapHalf',   label: 'left / right, half a line' }
+    };
+    function cycleTapMode() {
+        const cur = qpTapMode === 'split' ? qpTapStep : 'toggle';
+        const next = TAP_STATE_ORDER[(TAP_STATE_ORDER.indexOf(cur) + 1) % TAP_STATE_ORDER.length];
+        if (next === 'toggle') { setTapMode('toggle'); return; }
+        qpTapStep = next;                                  // set the step first, then the mode,
+        try { localStorage.setItem('qp_tap_step', qpTapStep); } catch (e) {}
+        setTapMode('split');                               // so one sync / hint update covers both
     }
 
     function setTapMode(m) {
@@ -3660,6 +3692,7 @@
     }
 
     syncPageFitUI();   // show the saved choice on the toolbar button at start-up
+    syncTapModeUI();   // v97: same for the tapping-the-cloze button
 
     function setMainView(v) {
         qpMainView = (v === 'mushaf') ? 'mushaf' : 'selection';
@@ -5353,7 +5386,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="set-hint">Toggle ayah: tap a covered ayah to reveal it, tap a revealed one to cover it again. Left / right: the left half of the cloze reveals forward and the right half re-covers backward, by one ayah (like Space / Page Up), one line (V / B) or half a line (F / G). Taps outside the cloze always reveal the next ayah.</div>
+                <div class="set-hint">Toggle ayah: tap a covered ayah to reveal it, tap a revealed one to cover it again. Left / right: the left half of the cloze reveals forward and the right half re-covers backward, by one ayah (like Space / Page Up), one line (V / B) or half a line (F / G). Taps outside the cloze always reveal the next ayah. The toolbar button next to page width cycles these four options.</div>
             </div>
             <div class="help-section"><div class="help-title">Reveal slider length</div>
                 <div class="set-row set-slider-row">
