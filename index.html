@@ -1863,7 +1863,7 @@
 
 <script>
     // --- Build version badge (mirrors sw.js CACHE name; bump both on release) ---
-    const APP_VERSION = 'v97';
+    const APP_VERSION = 'v98';
     // v96: the toolbar icons that used to be text characters (⬇ ⏸) rendered as colour emoji
     // boxes on iPhone/iPad while their siblings (↙ ↘ ▶) stayed plain. These are drawn as
     // SVG instead, white (currentColor) and the same size, so they match on every device.
@@ -3904,13 +3904,13 @@
         if (persist) { try { localStorage.setItem('qp_hold_speed', String(mushafHoldSpeed)); } catch (e) {} }
     }
 
-    // ── v79 (A) / v94: line and half-line stepping ──────────────────────────────────
-    // v95: the keys follow the reading direction (right to left), so on the keyboard the
-    // LEFT key of each pair moves forward: V reveals one LINE, B re-covers one line;
-    // F reveals HALF a line, G re-covers half a line. A "line" is the piece of the active
-    // ayah on one printed line; half of it is half of THAT piece (right half first). V and B
-    // always land on line ends, so after an F, V simply finishes the line. F and G land on
-    // every half and every line end. Same end-of-ayah / end-of-page behaviour for all four.
+    // ── v98: line and half-line stepping, across ayahs ────────────────────────────────
+    // V reveals one LINE, B re-covers one line; F reveals HALF a line, G re-covers half a
+    // line (the left key of each pair moves forward: the Quran reads right to left).
+    // The covered text is read as one strip: printed line after printed line, each from
+    // the right edge to the left. V / B land on line ends and F / G on line ends AND the
+    // page centre, whatever ayahs share the line, so a line always takes one V (or two F),
+    // however many ayah pieces it holds. (v79–v97 stepped through each ayah's own piece.)
     function lineStepInfo(key) {
         const page = document.getElementById('mushaf-page');
         const frags = [...page.querySelectorAll(`.mf-verse[data-vkey="${key}"]`)];
@@ -3925,79 +3925,107 @@
         return { frags, total, shown, ends };
     }
 
-    // Stop positions (px of the ayah's total width) a step can land on: every line end,
-    // plus the middle of each line piece when stepping by halves.
-    function stepStops(info, half) {
-        const stops = [];
-        let prev = 0;
-        info.ends.forEach(e => {
-            if (half) stops.push(prev + (e - prev) / 2);
-            stops.push(e);
-            prev = e;
+    // The page as one reading strip. Every cover fragment gets [a, b]: where it starts and
+    // ends along the strip (row i spans i*W .. (i+1)*W, measured from the row's right edge).
+    // Rows are the printed lines that carry ayah text; header / bismillah lines have no
+    // covers and are simply not part of the strip.
+    function pageStripGeometry(page) {
+        const frags = [...page.querySelectorAll('.mf-verse')]
+            .map(el => ({ el, key: el.dataset.vkey, r: el.getBoundingClientRect() }))
+            .filter(f => f.key && f.r.width > 0 && f.r.height > 0);
+        if (!frags.length) return null;
+        const L = Math.min(...frags.map(f => f.r.left)), R = Math.max(...frags.map(f => f.r.right));
+        const W = R - L;
+        if (W <= 0) return null;
+        const rows = [];
+        frags.slice().sort((x, y) => x.r.top - y.r.top).forEach(f => {
+            const last = rows[rows.length - 1];
+            if (last && Math.abs(f.r.top - last.top) < Math.max(2, last.h * 0.4)) last.frags.push(f);
+            else rows.push({ top: f.r.top, h: f.r.height, frags: [f] });
         });
-        return stops;
+        rows.forEach((row, i) => row.frags.forEach(f => {
+            f.a = i * W + (R - f.r.right);
+            f.b = i * W + (R - f.r.left);
+        }));
+        return { frags, rows, W, total: rows.length * W };
     }
 
-    // dir > 0 reveals, dir < 0 re-covers; half = step by half lines (G / F) instead of lines (B / V)
+    // Where the reveal currently stops on the strip: inside the first covered ayah (its
+    // shown part, if the slider / an earlier step opened some of it), or the strip's end
+    // when nothing is covered.
+    function stripFrontier(page, g) {
+        const first = page.querySelector('.mf-verse.covered');
+        if (!first) return g.total;
+        const key = first.dataset.vkey;
+        const mine = g.frags.filter(f => f.key === key).sort((x, y) => x.a - y.a);
+        if (!mine.length) return g.total;
+        let rest = lineStepInfo(key).shown;
+        for (const f of mine) {
+            const w = f.b - f.a;
+            if (rest < w - 0.5) return f.a + Math.max(0, rest);
+            rest -= w;
+        }
+        return mine[mine.length - 1].b;
+    }
+
+    // dir > 0 reveals, dir < 0 re-covers; half = step by half lines (F / G) instead of lines (V / B)
     function mushafLineStep(dir, half) {
         const page = document.getElementById('mushaf-page');
         if (!page) return;
-        const keys = [...new Set([...page.querySelectorAll('.mf-verse')].map(v => v.dataset.vkey))];
-        if (!keys.length) return;
-        const coveredEls = [...page.querySelectorAll('.mf-verse.covered')];
-
-        if (dir > 0) {
-            if (!coveredEls.length) {
-                // v84: page fully revealed → start the loop over, exactly like Space does.
-                // clearAllCoverClips() also drops mushafSliderKey, so a stale slider clip
-                // cannot survive the reset. The next press reveals from the top again.
-                clearAllCoverClips();
-                keys.forEach(k => page.querySelectorAll(`.mf-verse[data-vkey="${k}"]`)
-                    .forEach(v => v.classList.add('covered')));
-                mushafRevealPct = 0;
-                mushafClozeMode = 'cloze';
-                updateModeBtns();
-                applyMushafReveal();
-                return;
-            }
-            const key = coveredEls[0].dataset.vkey;
-            const info = lineStepInfo(key);
-            // next stop beyond what is shown (B: the end of the line in progress, or of the
-            // next line when already on a line end; G: the next half)
-            let target = stepStops(info, half).find(x => x > info.shown + 0.5);
-            if (target === undefined) target = info.total;
-            if (target >= info.total - 0.5) { holdCommitActive(); return; }  // last piece → commit
-            mushafSliderKey = key;
-            mushafRevealPct = (target / info.total) * 100;
-            applyMushafReveal();
-            return;
-        }
-
-        // reverse: re-cover back to the previous stop of the active ayah
-        const key = coveredEls.length ? coveredEls[0].dataset.vkey : keys[keys.length - 1];
-        const info = lineStepInfo(key);
-        if (info.shown > 0.5) {
-            let target = 0;
-            for (const x of stepStops(info, half)) if (x < info.shown - 0.5) target = x;
-            info.frags.forEach(f => f.classList.add('covered'));
-            mushafSliderKey = key;
-            mushafRevealPct = (target / info.total) * 100;
+        if (dir > 0 && !page.querySelector('.mf-verse.covered')) {
+            // v84: page fully revealed → start the loop over, exactly like Space does.
+            // clearAllCoverClips() also drops mushafSliderKey, so a stale slider clip
+            // cannot survive the reset. The next press reveals from the top again.
+            clearAllCoverClips();
+            page.querySelectorAll('.mf-verse').forEach(v => v.classList.add('covered'));
+            mushafRevealPct = 0;
             mushafClozeMode = 'cloze';
             updateModeBtns();
             applyMushafReveal();
             return;
         }
-        // nothing shown here → step back into the PREVIOUS ayah, its last piece covered
-        const ai = keys.indexOf(key);
-        if (ai <= 0) return;                                // first ayah of the page
-        const prev = lineStepInfo(keys[ai - 1]);
-        let target = 0;
-        for (const x of stepStops(prev, half)) if (x < prev.total - 0.5) target = x;
-        clearAllCoverClips();
-        prev.frags.forEach(f => f.classList.add('covered'));
-        mushafSliderKey = keys[ai - 1];
-        mushafRevealPct = (target / prev.total) * 100;
-        mushafClozeMode = 'cloze';
+        const g = pageStripGeometry(page);
+        if (!g) return;
+        // an ayah the slider has opened all the way counts as revealed
+        const first = page.querySelector('.mf-verse.covered');
+        if (first) {
+            const info = lineStepInfo(first.dataset.vkey);
+            if (info.shown >= info.total - 0.5) holdCommitActive();
+        }
+        const from = stripFrontier(page, g);
+        const unit = half ? g.W / 2 : g.W;
+        const n = Math.round(g.total / unit);
+        let to;
+        if (dir > 0) {
+            for (let k = 1; k <= n && to === undefined; k++) if (k * unit > from + 0.5) to = k * unit;
+            if (to === undefined) to = g.total;
+        } else {
+            for (let k = 0; k <= n; k++) if (k * unit < from - 0.5) to = k * unit;
+            if (to === undefined) return;                     // already at the very start
+        }
+        const lo = Math.min(from, to), hi = Math.max(from, to);
+        // Only the ayahs the move passes over change; ayahs further down keep whatever
+        // state they had (e.g. one opened out of order by tapping).
+        let partialKey = null, partialPct = 0;
+        for (const key of [...new Set(g.frags.map(f => f.key))]) {
+            const mine = g.frags.filter(f => f.key === key);
+            if (!mine.some(f => f.a < hi - 0.5 && f.b > lo + 0.5)) continue;
+            const total = mine.reduce((sum, f) => sum + (f.b - f.a), 0);
+            const shown = mine.reduce((sum, f) => sum + Math.min(Math.max(to - f.a, 0), f.b - f.a), 0);
+            const els = page.querySelectorAll(`.mf-verse[data-vkey="${key}"]`);
+            els.forEach(el => { const c = el.querySelector('.mf-cover'); if (c) c.style.clipPath = ''; });
+            if (shown >= total - 0.5) {
+                els.forEach(el => el.classList.remove('covered'));
+            } else {
+                els.forEach(el => el.classList.add('covered'));
+                if (shown > 0.5) { partialKey = key; partialPct = (shown / total) * 100; }
+            }
+        }
+        // the ayah cut by the new stop (if any) is now the first covered one; the reveal
+        // machinery opens exactly `shown` of it, right to left
+        mushafSliderKey = null;
+        mushafRevealPct = partialKey ? partialPct : 0;
+        mushafClozeMode = page.querySelector('.mf-verse.covered') ? 'cloze' : 'all';
         updateModeBtns();
         applyMushafReveal();
     }
@@ -5436,8 +5464,8 @@
             </div>
             <div class="help-section"><div class="help-title">🧠 Study (cloze)</div>
                 <div class="help-row"><code>Space</code><span>Reveal the whole next ayah</span></div>
-                <div class="help-row"><code>V / B</code><span>Reveal / re-cover one LINE of the ayah (when the whole page is revealed, V re-clozes it)</span></div>
-                <div class="help-row"><code>F / G</code><span>Reveal / re-cover HALF a line (same end-of-page loop as V)</span></div>
+                <div class="help-row"><code>V / B</code><span>Reveal / re-cover one printed LINE, across all its ayahs (when the whole page is revealed, V re-clozes it)</span></div>
+                <div class="help-row"><code>F / G</code><span>Reveal / re-cover HALF a line: stops at the page centre and at line ends</span></div>
                 <div class="help-row"><code>tap the cloze</code><span>Reveal / cover that ayah — or, with Settings › Tapping the cloze › Left / right: left half reveals, right half re-covers</span></div>
                 <div class="help-row"><code>▼ / ▲</code><span>Cloze verses from top / bottom</span></div>
                 <div class="help-row"><code>M</code><span>Cloze everything except the middle band</span></div>
