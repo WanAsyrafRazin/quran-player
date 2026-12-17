@@ -1020,6 +1020,13 @@
             justify-content: flex-end;
         }
 
+        /* v99: Ayah mode shows two pickers per row, surah then ayah */
+        .verse-select-container .surah-select { flex: 1 1 auto; min-width: 0; margin-right: 10px; }
+        /* let the picker area shrink on very narrow phones (the long surah name gives way,
+           not the From / To label or the arrow) */
+        .verse-item .verse-label { flex-shrink: 0; }
+        .verse-item .verse-select-container { min-width: 0; }
+        .verse-select-container .surah-select + .verse-select { flex: 0 0 auto; max-width: 110px; }
         .chevron-right {
             width: 8px;
             height: 8px;
@@ -1714,7 +1721,8 @@
         <div class="verse-item">
             <div class="verse-label">From</div>
             <div class="verse-select-container">
-                <select id="from-verse" class="verse-select" onchange="checkOrder()">
+                <select id="from-surah" class="verse-select surah-select" onchange="pickSurah('from')" aria-label="From surah" style="display:none"></select>
+                <select id="from-verse" class="verse-select" onchange="checkOrder()" aria-label="From">
                     <option>Loading Database...</option>
                 </select>
                 <span class="chevron-right"></span>
@@ -1723,7 +1731,8 @@
         <div class="verse-item">
             <div class="verse-label">To</div>
             <div class="verse-select-container">
-                <select id="to-verse" class="verse-select" onchange="checkOrder('to')">
+                <select id="to-surah" class="verse-select surah-select" onchange="pickSurah('to')" aria-label="To surah" style="display:none"></select>
+                <select id="to-verse" class="verse-select" onchange="checkOrder('to')" aria-label="To">
                     <option>Loading Database...</option>
                 </select>
                 <span class="chevron-right"></span>
@@ -1863,7 +1872,7 @@
 
 <script>
     // --- Build version badge (mirrors sw.js CACHE name; bump both on release) ---
-    const APP_VERSION = 'v98';
+    const APP_VERSION = 'v99';
     // v96: the toolbar icons that used to be text characters (⬇ ⏸) rendered as colour emoji
     // boxes on iPhone/iPad while their siblings (↙ ↘ ▶) stayed plain. These are drawn as
     // SVG instead, white (currentColor) and the same size, so they match on every device.
@@ -1975,6 +1984,8 @@
                 if (!surahList[a.surahNum]) surahList[a.surahNum] = { num: a.surahNum, name: a.surahName };
             });
 
+            buildSelectionIndexes();   // v99: instant lookups for the pickers
+
             // Restore saved cross-mode selection (if any)
             const savedSel = localStorage.getItem('quran_player_selection');
             if (savedSel) {
@@ -2011,58 +2022,111 @@
         populateDropdowns();
     }
 
-    function populateDropdowns() {
-        const fromSelect = document.getElementById('from-verse');
-        const toSelect = document.getElementById('to-verse');
-        let optionsHTML = '';
+    // ── v99: audio selection pickers, made fast ──────────────────────────────────────
+    // The From / To pickers used to hold every unit of the current mode; in Ayah mode that
+    // was all 6,236 ayahs in EACH picker, rebuilt on every mode switch. The browser
+    // re-measured those 12,472 entries on every change (about 1 s per switch and 0.3–0.7 s
+    // per pick on a phone) and the phone's picker was slow to open. Now:
+    //   - Ayah mode shows two pickers per row: the surah (114) and that surah's ayahs (≤ 286);
+    //   - each list is built once and reused; the lists are only rebuilt when the mode changes;
+    //   - every lookup uses maps built once from the data instead of scanning (and often
+    //     copying and reversing) all ayahs.
+    let ayahIdxByValue = new Map();                      // "2:255" -> index in allAyahs
+    const unitRange = { page: new Map(), maqra: new Map(), surah: new Map(), juz: new Map() };   // unit -> { first, last }
+    const unitOptionsHtml = {};                          // mode -> cached <option> list
+    const surahAyahOptionsHtml = {};                     // surah -> cached "Ayah n" options
+    let surahOptionsHtml = '';
+    let dropdownMode = null;                             // which mode the From / To lists hold now
 
-        if (currentMode === 'ayah') {
-            allAyahs.forEach(ayah => {
-                optionsHTML += `<option value="${ayah.value}">${ayah.surahNum}. ${ayah.surahName} - Ayah ${ayah.ayahNum}</option>`;
-            });
-            fromSelect.innerHTML = optionsHTML;
-            toSelect.innerHTML = optionsHTML;
-            fromSelect.value = unitValue(allAyahs[selStartIdx]);
-            toSelect.value = unitValue(allAyahs[selEndIdx]);
-        } else if (currentMode === 'page') {
-            allPages.forEach(p => {
-                optionsHTML += `<option value="${p.value}">${p.label}</option>`;
-            });
-            fromSelect.innerHTML = optionsHTML;
-            toSelect.innerHTML = optionsHTML;
-            fromSelect.value = unitValue(allAyahs[selStartIdx]);
-            toSelect.value = unitValue(allAyahs[selEndIdx]);
-        } else if (currentMode === 'maqra') {
-            for (let m = 1; m <= 240; m++) {
-                const first = allAyahs.find(a => a.maqra === m);
-                const last = allAyahs.slice().reverse().find(a => a.maqra === m);
-                optionsHTML += `<option value="${m}">Maqra' ${m} — ${first.surahNum}. ${first.surahName} ${first.ayahNum} - ${last.surahNum}. ${last.surahName} ${last.ayahNum}</option>`;
+    function buildSelectionIndexes() {
+        ayahIdxByValue = new Map();
+        Object.values(unitRange).forEach(m => m.clear());
+        allAyahs.forEach((a, i) => {
+            ayahIdxByValue.set(a.value, i);
+            for (const [k, v] of [['page', a.page], ['maqra', a.maqra], ['surah', a.surahNum], ['juz', a.juz]]) {
+                const r = unitRange[k].get(v);
+                if (r) r.last = i; else unitRange[k].set(v, { first: i, last: i });
             }
-            fromSelect.innerHTML = optionsHTML;
-            toSelect.innerHTML = optionsHTML;
-            fromSelect.value = unitValue(allAyahs[selStartIdx]);
-            toSelect.value = unitValue(allAyahs[selEndIdx]);
-        } else if (currentMode === 'surah') {
-            for (let s = 1; s <= 114; s++) {
-                const first = allAyahs.find(a => a.surahNum === s);
-                const last = allAyahs.slice().reverse().find(a => a.surahNum === s);
-                optionsHTML += `<option value="${s}">${first.surahNum}. ${first.surahName} (${first.ayahNum} - ${last.ayahNum})</option>`;
+        });
+    }
+
+    function unitOptions(mode) {
+        if (unitOptionsHtml[mode]) return unitOptionsHtml[mode];
+        let html = '';
+        if (mode === 'page') {
+            allPages.forEach(p => { html += `<option value="${p.value}">${p.label}</option>`; });
+        } else {
+            for (const [n, r] of unitRange[mode]) {       // Map order = Quran order
+                const f = allAyahs[r.first], l = allAyahs[r.last];
+                if (mode === 'maqra') html += `<option value="${n}">Maqra' ${n} — ${f.surahNum}. ${f.surahName} ${f.ayahNum} - ${l.surahNum}. ${l.surahName} ${l.ayahNum}</option>`;
+                else if (mode === 'surah') html += `<option value="${n}">${f.surahNum}. ${f.surahName} (${f.ayahNum} - ${l.ayahNum})</option>`;
+                else html += `<option value="${n}">Juz ${n} — ${f.surahNum}. ${f.surahName} ${f.ayahNum} - ${l.surahNum}. ${l.surahName} ${l.ayahNum}</option>`;
             }
-            fromSelect.innerHTML = optionsHTML;
-            toSelect.innerHTML = optionsHTML;
-            fromSelect.value = unitValue(allAyahs[selStartIdx]);
-            toSelect.value = unitValue(allAyahs[selEndIdx]);
-        } else if (currentMode === 'juz') {
-            for (let j = 1; j <= 30; j++) {
-                const first = allAyahs.find(a => a.juz === j);
-                const last = allAyahs.slice().reverse().find(a => a.juz === j);
-                optionsHTML += `<option value="${j}">Juz ${j} — ${first.surahNum}. ${first.surahName} ${first.ayahNum} - ${last.surahNum}. ${last.surahName} ${last.ayahNum}</option>`;
-            }
-            fromSelect.innerHTML = optionsHTML;
-            toSelect.innerHTML = optionsHTML;
-            fromSelect.value = unitValue(allAyahs[selStartIdx]);
-            toSelect.value = unitValue(allAyahs[selEndIdx]);
         }
+        return (unitOptionsHtml[mode] = html);
+    }
+
+    function surahOptions() {
+        if (surahOptionsHtml) return surahOptionsHtml;
+        for (const [n, r] of unitRange.surah) surahOptionsHtml += `<option value="${n}">${n}. ${allAyahs[r.first].surahName}</option>`;
+        return surahOptionsHtml;
+    }
+
+    function surahAyahOptions(sNum) {
+        if (surahAyahOptionsHtml[sNum]) return surahAyahOptionsHtml[sNum];
+        const r = unitRange.surah.get(sNum);
+        let html = '';
+        if (r) for (let i = r.first; i <= r.last; i++) html += `<option value="${allAyahs[i].value}">Ayah ${allAyahs[i].ayahNum}</option>`;
+        return (surahAyahOptionsHtml[sNum] = html);
+    }
+
+    // Ayah mode: make sure the "which" ayah picker lists surah sNum's ayahs (no-op if it does)
+    function fillAyahPicker(which, sNum) {
+        const sel = document.getElementById(which + '-verse');
+        if (sel.dataset.surah === String(sNum)) return;
+        sel.innerHTML = surahAyahOptions(sNum);
+        sel.dataset.surah = String(sNum);
+    }
+
+    // Show allAyahs[idx] in the From ('from') or To ('to') picker(s), whatever the mode
+    function setPickerToIndex(which, idx) {
+        const a = allAyahs[idx];
+        if (!a) return;
+        const sel = document.getElementById(which + '-verse');
+        if (currentMode === 'ayah') {
+            document.getElementById(which + '-surah').value = String(a.surahNum);
+            fillAyahPicker(which, a.surahNum);
+            sel.value = a.value;
+        } else {
+            sel.value = unitValue(a);
+        }
+    }
+
+    // Ayah mode, a surah was picked: From starts at its first ayah, To ends at its last,
+    // so picking just the two surahs already selects whole surahs.
+    function pickSurah(which) {
+        const sNum = parseInt(document.getElementById(which + '-surah').value, 10);
+        const r = unitRange.surah.get(sNum);
+        if (!r) return;
+        setPickerToIndex(which, which === 'to' ? r.last : r.first);
+        checkOrder(which === 'to' ? 'to' : 'from');
+    }
+
+    function populateDropdowns() {
+        const ayahMode = currentMode === 'ayah';
+        document.querySelectorAll('.surah-select').forEach(el => { el.style.display = ayahMode ? '' : 'none'; });
+        if (dropdownMode !== currentMode) {
+            for (const which of ['from', 'to']) {
+                const sel = document.getElementById(which + '-verse');
+                sel.dataset.surah = '';
+                sel.innerHTML = ayahMode ? '' : unitOptions(currentMode);
+                const ss = document.getElementById(which + '-surah');
+                if (ayahMode && !ss.options.length) ss.innerHTML = surahOptions();
+            }
+            dropdownMode = currentMode;
+        }
+        setPickerToIndex('from', selStartIdx);
+        setPickerToIndex('to', selEndIdx);
 
         // update quick jump placeholder per mode
         const jumpInput = document.getElementById('jump-input');
@@ -2074,24 +2138,15 @@
     }
 
     function firstAyahIndexOfUnit(mode, val) {
-        if (mode === 'ayah') return allAyahs.findIndex(a => a.value === val);
-        if (mode === 'page') return allAyahs.findIndex(a => a.page === parseInt(val));
-        if (mode === 'maqra') return allAyahs.findIndex(a => a.maqra === parseInt(val));
-        if (mode === 'surah') return allAyahs.findIndex(a => a.surahNum === parseInt(val));
-        if (mode === 'juz') return allAyahs.findIndex(a => a.juz === parseInt(val));
-        return -1;
+        if (mode === 'ayah') { const i = ayahIdxByValue.get(val); return i === undefined ? -1 : i; }
+        const r = unitRange[mode] && unitRange[mode].get(parseInt(val, 10));
+        return r ? r.first : -1;
     }
 
     function lastAyahIndexOfUnit(mode, val) {
         if (mode === 'ayah') return firstAyahIndexOfUnit(mode, val);
-        const ri = allAyahs.slice().reverse().findIndex(a => {
-            if (mode === 'page') return a.page === parseInt(val);
-            if (mode === 'maqra') return a.maqra === parseInt(val);
-            if (mode === 'surah') return a.surahNum === parseInt(val);
-            if (mode === 'juz') return a.juz === parseInt(val);
-            return false;
-        });
-        return ri < 0 ? -1 : (allAyahs.length - 1 - ri);
+        const r = unitRange[mode] && unitRange[mode].get(parseInt(val, 10));
+        return r ? r.last : -1;
     }
 
     // Express an ayah as a value in the current mode's unit
@@ -2121,8 +2176,8 @@
         let toIdx = lastAyahIndexOfUnit(currentMode, toSelect.value);
         if (fromIdx < 0 || toIdx < 0) return;
         if (fromIdx > toIdx && triggeredBy === 'from') {
-            toSelect.value = fromSelect.value;
             toIdx = lastAyahIndexOfUnit(currentMode, fromSelect.value);
+            setPickerToIndex('to', toIdx);
         }
         selStartIdx = fromIdx;
         selEndIdx = toIdx;
@@ -2419,6 +2474,8 @@
     }
 
     function pageInfo(p) {
+        const r = unitRange.page.get(p);
+        if (r) return { first: allAyahs[r.first], last: allAyahs[r.last] };
         const first = allAyahs.find(a => a.page === p);
         const last = allAyahs.slice().reverse().find(a => a.page === p);
         return { first, last };
@@ -3723,10 +3780,9 @@
     let mushafAudioBusy = false;
     function mushafSyncAudioToPage(p) {
         if (mushafAudioBusy) return;
-        const firstIdx = allAyahs.findIndex(a => a.page === p);
-        if (firstIdx < 0) return;
-        let lastIdx = firstIdx;
-        while (lastIdx + 1 < allAyahs.length && allAyahs[lastIdx + 1].page === p) lastIdx++;
+        const pr = unitRange.page.get(p);
+        if (!pr) return;
+        const firstIdx = pr.first, lastIdx = pr.last;
         if (currentMode === 'page' && selStartIdx === firstIdx && selEndIdx === lastIdx) return;
         mushafAudioBusy = true;
         try {
@@ -4356,28 +4412,17 @@
 
         const fromValue = document.getElementById('from-verse').value;
         if (!fromValue || allAyahs.length === 0) return;
-
-        let startAyah;
-        if (currentMode === 'ayah') startAyah = allAyahs.find(a => a.value === fromValue);
-        else if (currentMode === 'page') startAyah = allAyahs.find(a => a.page === parseInt(fromValue));
-        else if (currentMode === 'maqra') startAyah = allAyahs.find(a => a.maqra === parseInt(fromValue));
-        else if (currentMode === 'surah') startAyah = allAyahs.find(a => a.surahNum === parseInt(fromValue));
-        else if (currentMode === 'juz') startAyah = allAyahs.find(a => a.juz === parseInt(fromValue));
-        if (!startAyah) return;
-
-        let endAyah = startAyah;
-
-        if (mode === 'page') endAyah = allAyahs.slice().reverse().find(a => a.page === startAyah.page);
-        else if (mode === 'surah') endAyah = allAyahs.slice().reverse().find(a => a.surahNum === startAyah.surahNum);
-        else if (mode === 'juz') endAyah = allAyahs.slice().reverse().find(a => a.juz === startAyah.juz);
-        else if (mode === 'maqra') endAyah = allAyahs.slice().reverse().find(a => a.maqra === startAyah.maqra);
-        else if (mode === 'quran') endAyah = allAyahs[allAyahs.length - 1];
-
-        if (currentMode === 'ayah') document.getElementById('to-verse').value = endAyah.value;
-        else if (currentMode === 'page') document.getElementById('to-verse').value = endAyah.page.toString();
-        else if (currentMode === 'maqra') document.getElementById('to-verse').value = endAyah.maqra.toString();
-        else if (currentMode === 'surah') document.getElementById('to-verse').value = endAyah.surahNum.toString();
-        else if (currentMode === 'juz') document.getElementById('to-verse').value = endAyah.juz.toString();
+        const startIdx = firstAyahIndexOfUnit(currentMode, fromValue);
+        if (startIdx < 0) return;
+        const st = allAyahs[startIdx];
+        let endIdx = startIdx;
+        if (mode === 'page') endIdx = unitRange.page.get(st.page).last;
+        else if (mode === 'surah') endIdx = unitRange.surah.get(st.surahNum).last;
+        else if (mode === 'juz') endIdx = unitRange.juz.get(st.juz).last;
+        else if (mode === 'maqra') endIdx = unitRange.maqra.get(st.maqra).last;
+        else if (mode === 'quran') endIdx = allAyahs.length - 1;
+        setPickerToIndex('to', endIdx);
+        checkOrder('to');   // v99: keep the stored selection in step with the pickers
     }
 
     // --- Quick Jump ---
@@ -4393,28 +4438,28 @@
             const m = raw.match(/^(\d+):(\d+)$/);
             if (m) {
                 const val = `${parseInt(m[1])}:${parseInt(m[2])}`;
-                if (allAyahs.some(a => a.value === val)) target = val;
+                if (ayahIdxByValue.has(val)) target = val;
             }
         } else if (currentMode === 'page') {
             const n = parseInt(raw);
-            if (n >= 1 && n <= 604 && allPages.some(p => p.value === n.toString())) target = n.toString();
+            if (n >= 1 && n <= 604 && unitRange.page.has(n)) target = n.toString();
         } else if (currentMode === 'maqra') {
             const n = parseInt(raw);
-            if (n >= 1 && n <= 240 && allAyahs.some(a => a.maqra === n)) target = n.toString();
+            if (n >= 1 && n <= 240 && unitRange.maqra.has(n)) target = n.toString();
         } else if (currentMode === 'surah') {
             const n = parseInt(raw);
-            if (n >= 1 && n <= 114 && allAyahs.some(a => a.surahNum === n)) target = n.toString();
+            if (n >= 1 && n <= 114 && unitRange.surah.has(n)) target = n.toString();
         } else if (currentMode === 'juz') {
             const n = parseInt(raw);
-            if (n >= 1 && n <= 30 && allAyahs.some(a => a.juz === n)) target = n.toString();
+            if (n >= 1 && n <= 30 && unitRange.juz.has(n)) target = n.toString();
         }
 
         if (target === null) {
             alert('Invalid jump target for current mode.');
             return;
         }
-        fromSelect.value = target;
-        toSelect.value = target;
+        setPickerToIndex('from', firstAyahIndexOfUnit(currentMode, target));
+        setPickerToIndex('to', lastAyahIndexOfUnit(currentMode, target));
         checkOrder();
     }
 
@@ -4504,15 +4549,10 @@
     function jumpGoTo(target) {
         const fromSelect = document.getElementById('from-verse');
         const toSelect = document.getElementById('to-verse');
-        let valid = false;
-        if (currentMode === 'ayah') valid = allAyahs.some(a => a.value === target);
-        else if (currentMode === 'page') valid = allPages.some(p => p.value === target);
-        else if (currentMode === 'maqra') valid = allAyahs.some(a => a.maqra === parseInt(target));
-        else if (currentMode === 'surah') valid = allAyahs.some(a => a.surahNum === parseInt(target));
-        else if (currentMode === 'juz') valid = allAyahs.some(a => a.juz === parseInt(target));
+        const valid = firstAyahIndexOfUnit(currentMode, target) >= 0;
         if (!valid) { alert('Invalid jump target for current mode.'); return; }
-        fromSelect.value = target;
-        toSelect.value = target;
+        setPickerToIndex('from', firstAyahIndexOfUnit(currentMode, target));
+        setPickerToIndex('to', lastAyahIndexOfUnit(currentMode, target));
         checkOrder();
     }
 
@@ -4613,27 +4653,9 @@
         const fromValue = document.getElementById('from-verse').value;
         const toValue = document.getElementById('to-verse').value;
         
-        let startIndex, endIndex;
-        if (currentMode === 'ayah') {
-            startIndex = allAyahs.findIndex(a => a.value === fromValue);
-            endIndex = allAyahs.findIndex(a => a.value === toValue);
-        } else if (currentMode === 'page') {
-            startIndex = allAyahs.findIndex(a => a.page === parseInt(fromValue));
-            endIndex = allAyahs.slice().reverse().findIndex(a => a.page === parseInt(toValue));
-            endIndex = (allAyahs.length - 1) - endIndex;
-        } else if (currentMode === 'maqra') {
-            startIndex = allAyahs.findIndex(a => a.maqra === parseInt(fromValue));
-            endIndex = allAyahs.slice().reverse().findIndex(a => a.maqra === parseInt(toValue));
-            endIndex = (allAyahs.length - 1) - endIndex;
-        } else if (currentMode === 'surah') {
-            startIndex = allAyahs.findIndex(a => a.surahNum === parseInt(fromValue));
-            endIndex = allAyahs.slice().reverse().findIndex(a => a.surahNum === parseInt(toValue));
-            endIndex = (allAyahs.length - 1) - endIndex;
-        } else if (currentMode === 'juz') {
-            startIndex = allAyahs.findIndex(a => a.juz === parseInt(fromValue));
-            endIndex = allAyahs.slice().reverse().findIndex(a => a.juz === parseInt(toValue));
-            endIndex = (allAyahs.length - 1) - endIndex;
-        }
+        // v99: map lookups (were full scans, with a copied + reversed array for the end)
+        const startIndex = firstAyahIndexOfUnit(currentMode, fromValue);
+        const endIndex = lastAyahIndexOfUnit(currentMode, toValue);
 
         const selectedAyahs = allAyahs.slice(startIndex, endIndex + 1);
         
