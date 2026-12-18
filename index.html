@@ -110,6 +110,11 @@
             overflow: hidden;
         }
         .mushaf-float.visible { display: flex; }
+        /* v100: while the mushaf is open nothing behind it may scroll. On iPhone a vertical
+           drag on the (fixed) mushaf scrolled the home page underneath, so the mushaf
+           slid / bounced up and down. */
+        html.mushaf-open, html.mushaf-open body { overflow: hidden; overscroll-behavior: none; }
+        .mushaf-float { overscroll-behavior: none; }
         .mushaf-float-header {
             display: flex;
             align-items: center;
@@ -1872,7 +1877,7 @@
 
 <script>
     // --- Build version badge (mirrors sw.js CACHE name; bump both on release) ---
-    const APP_VERSION = 'v99';
+    const APP_VERSION = 'v100';
     // v96: the toolbar icons that used to be text characters (⬇ ⏸) rendered as colour emoji
     // boxes on iPhone/iPad while their siblings (↙ ↘ ▶) stayed plain. These are drawn as
     // SVG instead, white (currentColor) and the same size, so they match on every device.
@@ -1884,6 +1889,7 @@
         tapAyah: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v17" stroke-width="1.8" stroke-dasharray="1.5 3"/><path d="M4 7h5M15 7h5M4 12h5M15 12h5M4 17h5M15 17h5"/></svg>',
         tapLine: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v17" stroke-width="1.8" stroke-dasharray="1.5 3"/><path d="M4 12h5M15 12h5"/></svg>',
         tapHalf: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v17" stroke-width="1.8" stroke-dasharray="1.5 3"/><path d="M15 12h5"/></svg>',
+        tapHold: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v17" stroke-width="1.8" stroke-dasharray="1.5 3"/><circle cx="6" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="6" cy="12" r="4.3" stroke-width="1.6"/><circle cx="18" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="4.3" stroke-width="1.6"/></svg>',
         play: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 5.2v13.6a1 1 0 0 0 1.52.85l10.9-6.8a1 1 0 0 0 0-1.7L9.52 4.35A1 1 0 0 0 8 5.2z"/></svg>',
         pause: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor"><rect x="6.2" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.6" y="5" width="4.2" height="14" rx="1.2"/></svg>'
     };
@@ -2221,7 +2227,7 @@
     // 'ayah' (Space / Page Up), 'line' (V / B) or 'half' (F / G). Taps outside the cloze
     // still reveal one whole ayah. Both remembered per device.
     let qpTapMode = (function () {
-        try { return localStorage.getItem('qp_tap_mode') === 'split' ? 'split' : 'toggle'; }
+        try { const v = localStorage.getItem('qp_tap_mode'); return (v === 'split' || v === 'hold') ? v : 'toggle'; }
         catch (e) { return 'toggle'; }
     })();
     let qpTapStep = (function () {
@@ -3548,12 +3554,17 @@
     // the verse — about a sixth of a line — so the ayah number/first word is
     // visible as a memory cue. If the verse begins at the very end of a line,
     // spill a little into the next line's right side so ~1/6 of a line shows.
+    function setMushafScrollLock(on) {
+        document.documentElement.classList.toggle('mushaf-open', !!on);
+    }
+
     function toggleMushaf() {
         const panel = document.getElementById('mushaf-panel');
         const btn = document.getElementById('mushaf-toggle-btn');
         const show = !panel.classList.contains('visible');
         panel.classList.toggle('visible', show);
         btn.classList.toggle('active', show);
+        setMushafScrollLock(show);
         if (show) {
             const a = allAyahs[selStartIdx];
             showMushafPage(a ? a.page : mushafPage);
@@ -3659,6 +3670,8 @@
     const TAP_STEP_WORDS = { ayah: 'one ayah', line: 'one line', half: 'half a line' };
 
     function tapHintHtml() {
+        if (qpTapMode === 'hold') return '👆 Hold left half to reveal, right half to re-cover'
+             + '<br>Tap for a small step · outside the cloze: next ayah';
         if (qpTapMode !== 'split') return '👆 Tap outside the cloze to reveal one by one';
         return `👆 Cloze: left half reveals, right half re-covers ${TAP_STEP_WORDS[qpTapStep]}`
              + '<br>Tap outside the cloze to reveal the next ayah';
@@ -3673,6 +3686,7 @@
     // Split mode: which side of the page's centre line was tapped decides the direction;
     // the tapped ayah and whether it is covered do not matter.
     function verseTap(ev, el) {
+        if (qpTapMode === 'hold') return;            // v100: the pointer handlers do the work
         if (qpTapMode !== 'split') { toggleVerseCloze(el); return; }
         const rs = [...document.querySelectorAll('#mushaf-page .mf-verse')]
             .map(v => v.getBoundingClientRect()).filter(r => r.width > 0);
@@ -3700,7 +3714,7 @@
         // v97: toolbar button shows the same choice
         const btn = document.getElementById('mushaf-tap-btn');
         if (btn) {
-            const st = qpTapMode === 'split' ? qpTapStep : 'toggle';
+            const st = qpTapMode === 'split' ? qpTapStep : qpTapMode;
             const info = TAP_STATE_INFO[st];
             btn.innerHTML = ICON_SVG[info.icon];
             btn.title = 'Tapping the cloze: ' + info.label + ' (tap to change)';
@@ -3710,24 +3724,26 @@
 
     // v97: toolbar button cycles every option of "Tapping the cloze":
     // toggle -> left / right by ayah -> by line -> by half line -> toggle
-    const TAP_STATE_ORDER = ['toggle', 'ayah', 'line', 'half'];
+    const TAP_STATE_ORDER = ['toggle', 'ayah', 'line', 'half', 'hold'];
     const TAP_STATE_INFO = {
         toggle: { icon: 'tapToggle', label: 'toggle the ayah' },
         ayah:   { icon: 'tapAyah',   label: 'left / right, one ayah' },
         line:   { icon: 'tapLine',   label: 'left / right, one line' },
-        half:   { icon: 'tapHalf',   label: 'left / right, half a line' }
+        half:   { icon: 'tapHalf',   label: 'left / right, half a line' },
+        hold:   { icon: 'tapHold',   label: 'hold left / right to sweep' }
     };
     function cycleTapMode() {
-        const cur = qpTapMode === 'split' ? qpTapStep : 'toggle';
+        const cur = qpTapMode === 'split' ? qpTapStep : qpTapMode;
         const next = TAP_STATE_ORDER[(TAP_STATE_ORDER.indexOf(cur) + 1) % TAP_STATE_ORDER.length];
-        if (next === 'toggle') { setTapMode('toggle'); return; }
+        if (next === 'toggle' || next === 'hold') { setTapMode(next); return; }
         qpTapStep = next;                                  // set the step first, then the mode,
         try { localStorage.setItem('qp_tap_step', qpTapStep); } catch (e) {}
         setTapMode('split');                               // so one sync / hint update covers both
     }
 
     function setTapMode(m) {
-        qpTapMode = m === 'split' ? 'split' : 'toggle';
+        qpTapMode = (m === 'split' || m === 'hold') ? m : 'toggle';
+        holdStop();
         try { localStorage.setItem('qp_tap_mode', qpTapMode); } catch (e) {}
         syncTapModeUI();
         updateTapHint();
@@ -3769,6 +3785,7 @@
         const p = (last >= 1 && last <= 604) ? last : (a ? a.page : 1);
         panel.classList.add('visible');
         if (btn) btn.classList.add('active');
+        setMushafScrollLock(true);
         showMushafPage(p);
         mushafSyncAudioToPage(p);
     }
@@ -4352,6 +4369,57 @@
                 lastWheelNav = now;
                 mushafGo(e.deltaX < 0 ? 1 : -1);
             }, { passive: false });
+
+            // v100: no vertical drag may move the mushaf (iPhone scrolled the page behind
+            // it). Swipes still turn pages (they are read from touchstart / touchend), and
+            // the reveal slider keeps its own drag.
+            const panelEl = document.getElementById('mushaf-panel');
+            if (panelEl) panelEl.addEventListener('touchmove', e => {
+                if (e.target && e.target.closest && e.target.closest('input[type=range]')) return;
+                if (e.cancelable) e.preventDefault();
+            }, { passive: false });
+
+            // v100: Hold mode. Press and hold the left half of the cloze to sweep forward,
+            // the right half to sweep back: the same engine as holding , / . (it starts after
+            // HOLD_START_DELAY and runs at the Hold speed). A quick tap moves one Tap step.
+            // A finger that travels more than 10 px before the sweep starts is a swipe.
+            let hp = null;                       // { id, dir, x, y, moved }
+            let holdHandledAt = 0;
+            const clozeMidX = () => {
+                const rs = [...pageEl.querySelectorAll('.mf-verse')].map(v => v.getBoundingClientRect()).filter(r => r.width > 0);
+                return rs.length ? (Math.min(...rs.map(r => r.left)) + Math.max(...rs.map(r => r.right))) / 2 : window.innerWidth / 2;
+            };
+            pageEl.addEventListener('pointerdown', e => {
+                if (qpTapMode !== 'hold' || !e.isPrimary) return;
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                if (!(e.target && e.target.closest && e.target.closest('.mf-verse'))) return;
+                if (hp) { holdStop(); hp = null; }          // a lost pointerup must not block holds
+                const dir = e.clientX < clozeMidX() ? 1 : -1;
+                hp = { id: e.pointerId, dir, x: e.clientX, y: e.clientY, moved: false };
+                holdStart(dir);
+            });
+            window.addEventListener('pointermove', e => {
+                if (!hp || e.pointerId !== hp.id || hp.moved || holdActive) return;
+                if (Math.hypot(e.clientX - hp.x, e.clientY - hp.y) > 10) { hp.moved = true; holdStop(); }
+            });
+            const endHold = (e, cancelled) => {
+                if (!hp || e.pointerId !== hp.id) return;
+                const tap = !holdActive && !hp.moved && !cancelled;
+                const dir = hp.dir;
+                holdStop();
+                hp = null;
+                holdHandledAt = Date.now();
+                if (tap) mushafSliderStep(dir);
+            };
+            window.addEventListener('pointerup', e => endHold(e, false));
+            window.addEventListener('pointercancel', e => endHold(e, true));
+            // the click that follows a hold-mode press must not also toggle or reveal
+            pageEl.addEventListener('click', e => {
+                if (Date.now() - holdHandledAt < 500) { e.stopPropagation(); e.preventDefault(); }
+            }, true);
+            pageEl.addEventListener('contextmenu', e => {
+                if (qpTapMode === 'hold' && e.target.closest && e.target.closest('.mf-verse')) e.preventDefault();
+            });
         }
         // Keyboard: ← → navigate pages (mushaf RTL — left advances like the
         // ◀ button), Space reveals cloze one by one. Study keys: H/T head|tail,
@@ -5424,6 +5492,7 @@
                     <div class="segmented-control" id="tap-mode-seg">
                         <button class="seg-option selected" data-mode="toggle" onclick="setTapMode('toggle')">Toggle ayah</button>
                         <button class="seg-option" data-mode="split" onclick="setTapMode('split')">Left / right</button>
+                        <button class="seg-option" data-mode="hold" onclick="setTapMode('hold')">Hold</button>
                     </div>
                 </div>
                 <div id="tap-step-row" style="display:none">
@@ -5436,7 +5505,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="set-hint">Toggle ayah: tap a covered ayah to reveal it, tap a revealed one to cover it again. Left / right: the left half of the cloze reveals forward and the right half re-covers backward, by one ayah (like Space / Page Up), one line (V / B) or half a line (F / G). Taps outside the cloze always reveal the next ayah. The toolbar button next to page width cycles these four options.</div>
+                <div class="set-hint">Toggle ayah: tap a covered ayah to reveal it, tap a revealed one to cover it again. Left / right: the left half of the cloze reveals forward and the right half re-covers backward, by one ayah (like Space / Page Up), one line (V / B) or half a line (F / G). Hold: press and hold the left half to sweep forward and the right half to sweep back, like holding , / . (speed: Hold speed below); a quick tap moves one Tap step. Taps outside the cloze always reveal the next ayah. The toolbar button next to page width cycles all these options.</div>
             </div>
             <div class="help-section"><div class="help-title">Reveal slider length</div>
                 <div class="set-row set-slider-row">
@@ -5452,7 +5521,7 @@
                            oninput="setTapPx(this.value, true)" aria-label="Tap step">
                     <span class="set-val" id="tap-px-val">100</span>
                 </div>
-                <div class="set-hint">Pixels revealed by one press of , or ., in page pixels. Same unit as the hold step.</div>
+                <div class="set-hint">Pixels revealed by one press of , or . (or one tap in Hold mode), in page pixels. Same unit as the hold step.</div>
             </div>
             <div class="help-section"><div class="help-title">Hold speed</div>
                 <div class="set-row set-slider-row">
@@ -5488,7 +5557,7 @@
                 <div class="help-row"><code>Space</code><span>Reveal the whole next ayah</span></div>
                 <div class="help-row"><code>V / B</code><span>Reveal / re-cover one printed LINE, across all its ayahs (when the whole page is revealed, V re-clozes it)</span></div>
                 <div class="help-row"><code>F / G</code><span>Reveal / re-cover HALF a line: stops at the page centre and at line ends</span></div>
-                <div class="help-row"><code>tap the cloze</code><span>Reveal / cover that ayah — or, with Settings › Tapping the cloze › Left / right: left half reveals, right half re-covers</span></div>
+                <div class="help-row"><code>tap the cloze</code><span>Reveal / cover that ayah — or, with Settings › Tapping the cloze › Left / right: left half reveals, right half re-covers; › Hold: hold the left / right half to sweep like , / .</span></div>
                 <div class="help-row"><code>▼ / ▲</code><span>Cloze verses from top / bottom</span></div>
                 <div class="help-row"><code>M</code><span>Cloze everything except the middle band</span></div>
                 <div class="help-row"><code>H</code><span>Reveal verse heads (first 1/6)</span></div>
