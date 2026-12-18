@@ -110,9 +110,9 @@
             overflow: hidden;
         }
         .mushaf-float.visible { display: flex; }
-        /* v100: while the mushaf is open nothing behind it may scroll. On iPhone a vertical
-           drag on the (fixed) mushaf scrolled the home page underneath, so the mushaf
-           slid / bounced up and down. */
+        /* v100: while the mushaf is open nothing behind it may scroll. The long home page
+           underneath kept its vertical scrollbar, which showed down the right edge of the
+           mushaf, and a vertical drag on the (fixed) mushaf scrolled that page. */
         html.mushaf-open, html.mushaf-open body { overflow: hidden; overscroll-behavior: none; }
         .mushaf-float { overscroll-behavior: none; }
         .mushaf-float-header {
