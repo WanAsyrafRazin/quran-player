@@ -1881,7 +1881,7 @@
 
 <script>
     // --- Build version badge (mirrors sw.js CACHE name; bump both on release) ---
-    const APP_VERSION = 'v101';
+    const APP_VERSION = 'v102';
     // v96: the toolbar icons that used to be text characters (⬇ ⏸) rendered as colour emoji
     // boxes on iPhone/iPad while their siblings (↙ ↘ ▶) stayed plain. These are drawn as
     // SVG instead, white (currentColor) and the same size, so they match on every device.
@@ -2886,25 +2886,62 @@
     // v66: a tap ON an ayah bar is handled by the bar itself (toggleVerseCloze).
     // v87: a tap on empty space inside the page box reveals one by one, except in the
     // 20px dead band above / below the cloze (see mushafInDeadBand).
-    // v87: true when the tap is inside the dead band (see MUSHAF_DEAD_BAND_PX): within the
-    // cloze block's horizontal extent, up to 20px above its first row or below its last row.
-    function mushafInDeadBand(ev) {
-        const rs = [...document.querySelectorAll('#mushaf-page .mf-verse')]
-            .map(v => v.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0);
-        if (!rs.length) return false;
+    // ── v102: the cloze REGION for taps ──────────────────────────────────────────────
+    // The page's whole 15-line text block (line 1 to line 15, the width of the ayah rows),
+    // so a surah banner or bismillah line counts as part of the cloze: in Left / right and
+    // Hold modes it follows the left / right rule like any ayah line, in Toggle mode a tap
+    // on it does nothing. Outside the region a tap still reveals the next ayah.
+    // The block sits at the same place on every normal page of an edition (native px of
+    // the page image; Madani identical on all 488 full pages, Tajweed within 8 px). Pages
+    // 1-2 have their own smaller layout, so there the region is the ayah lines plus banner.
+    const MUSHAF_TEXT_BLOCK = { madani: { top: 22, bottom: 1769 }, tajweed: { top: 3, bottom: 1890 } };
+
+    function clozeRegion() {
+        const page = document.getElementById('mushaf-page');
+        const cls = page && page.querySelector('.mf-classic');
+        if (!cls) return null;
+        const rs = [...page.querySelectorAll('.mf-verse')].map(v => v.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0);
+        if (!rs.length) return null;
         const L = Math.min(...rs.map(r => r.left)), R = Math.max(...rs.map(r => r.right));
-        const T = Math.min(...rs.map(r => r.top)), B = Math.max(...rs.map(r => r.bottom));
+        let T = Math.min(...rs.map(r => r.top)), B = Math.max(...rs.map(r => r.bottom));
+        page.querySelectorAll('.mf-suraband').forEach(h => {
+            const r = h.getBoundingClientRect();
+            if (r.height > 0) { T = Math.min(T, r.top); B = Math.max(B, r.bottom); }
+        });
+        const blk = MUSHAF_TEXT_BLOCK[mushafMode];
+        if (blk && mushafPage >= 3) {
+            const c = cls.getBoundingClientRect(), h = mushafSet().h;
+            T = Math.min(T, c.top + blk.top / h * c.height);
+            B = Math.max(B, c.top + blk.bottom / h * c.height);
+        }
+        return { L, R, T, B, mid: (L + R) / 2 };
+    }
+
+    function inClozeRegion(x, y) {
+        const g = clozeRegion();
+        return !!g && x >= g.L && x <= g.R && y >= g.T && y <= g.B;
+    }
+
+    // v87 / v102: true when the tap is inside the dead band (see MUSHAF_DEAD_BAND_PX): within
+    // the region's width, up to 20px above line 1 or below line 15 of the text block.
+    function mushafInDeadBand(ev) {
+        const g = clozeRegion();
+        if (!g) return false;
         const x = ev.clientX, y = ev.clientY, m = MUSHAF_DEAD_BAND_PX;
-        if (x < L || x > R) return false;
-        return (y >= T - m && y < T) || (y > B && y <= B + m);
+        if (x < g.L || x > g.R) return false;
+        return (y >= g.T - m && y < g.T) || (y > g.B && y <= g.B + m);
     }
 
     function classicTap(ev) {
         if (ev.target.closest('.mf-verse')) return;
-        // v87: blank page area (surah header, bismillah, the few px beside the rows) is
-        // "outside the cloze": it reveals one by one, exactly like the strips beside and
-        // below the page — except inside the 20px dead band, which ignores the tap.
         if (mushafInDeadBand(ev)) return;
+        // v102: a surah banner / bismillah line (or any gap) inside the text block is part
+        // of the cloze: Left / right steps by side, Toggle ignores it, Hold is handled by
+        // the pointer handlers. Only blank page OUTSIDE the block reveals the next ayah.
+        if (inClozeRegion(ev.clientX, ev.clientY)) {
+            if (qpTapMode === 'split') clozeTapStep(ev.clientX < clozeRegion().mid ? 1 : -1);
+            return;
+        }
         mushafRevealNext();
     }
 
@@ -4472,7 +4509,7 @@
             pageEl.addEventListener('pointerdown', e => {
                 if (qpTapMode !== 'hold' || !e.isPrimary) return;
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
-                if (!(e.target && e.target.closest && e.target.closest('.mf-verse'))) return;
+                if (!(e.target && e.target.closest && e.target.closest('.mf-classic') && inClozeRegion(e.clientX, e.clientY))) return;
                 if (hp) { holdStop(); hp = null; }          // a lost pointerup must not block holds
                 const dir = e.clientX < clozeMidX() ? 1 : -1;
                 hp = { id: e.pointerId, dir, x: e.clientX, y: e.clientY, moved: false };
@@ -4498,7 +4535,7 @@
                 if (Date.now() - holdHandledAt < 500) { e.stopPropagation(); e.preventDefault(); }
             }, true);
             pageEl.addEventListener('contextmenu', e => {
-                if (qpTapMode === 'hold' && e.target.closest && e.target.closest('.mf-verse')) e.preventDefault();
+                if (qpTapMode === 'hold' && e.target.closest && e.target.closest('.mf-classic') && inClozeRegion(e.clientX, e.clientY)) e.preventDefault();
             });
         }
         // Keyboard: ← → navigate pages (mushaf RTL — left advances like the
@@ -5590,7 +5627,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="set-hint">Toggle ayah: tap a covered ayah to reveal it, tap a revealed one to cover it again. Left / right: the left half of the cloze reveals forward and the right half re-covers backward, by one ayah (like Space / Page Up), one line (V / B) or half a line (F / G). Hold: press and hold the left half to sweep forward and the right half to sweep back, like holding , / . (speed: Hold speed below); a quick tap moves one Tap step. Taps outside the cloze always reveal the next ayah. The toolbar button next to page width cycles all these options.</div>
+                <div class="set-hint">Toggle ayah: tap a covered ayah to reveal it, tap a revealed one to cover it again. Left / right: the left half of the cloze reveals forward and the right half re-covers backward, by one ayah (like Space / Page Up), one line (V / B) or half a line (F / G). Hold: press and hold the left half to sweep forward and the right half to sweep back, like holding , / . (speed: Hold speed below); a quick tap moves one Tap step. Surah banners and bismillah lines count as part of the cloze (in Toggle ayah a tap on them does nothing). Taps outside the cloze always reveal the next ayah. The toolbar button next to page width cycles all these options.</div>
             </div>
             <div class="help-section"><div class="help-title">Reveal slider length</div>
                 <div class="set-row set-slider-row">
