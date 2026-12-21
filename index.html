@@ -1522,6 +1522,10 @@
         #page-wheel-overlay.visible .page-wheel-sheet { transform: translateY(0); }
         body.dark-mode .page-wheel-sheet { background: #1A232E; }
         .pw-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px 4px; }
+        /* v101: Page | Surah | Juz tabs at the top of the wheel */
+        .page-wheel-sheet .pw-tabs { margin: 12px 14px 0; }
+        .pw-item .pw-ar { margin-left: 10px; font-size: 15px; color: #A9803B; font-family: 'Geeza Pro', 'KFGQPC Uthmanic Script HAFS', serif; }
+        body.dark-mode .pw-item .pw-ar { color: #D9B877; }
         .pw-caption { font-size: 12px; font-weight: 700; color: #2D3748; }
         body.dark-mode .pw-caption { color: #E2E8F0; }
         .pw-body { position: relative; height: 204px; overflow: hidden; }
@@ -1817,7 +1821,7 @@
         </div>
         <div class="mushaf-float-controls">
             <label class="mushaf-pagelabel" title="Go to page">📄
-                <input type="number" id="mushaf-page-input" class="mushaf-page-input" min="1" max="604" inputmode="numeric" readonly onclick="openPageWheel()" aria-label="Page number (tap to choose)">
+                <input type="number" id="mushaf-page-input" class="mushaf-page-input" min="1" max="604" inputmode="numeric" readonly onclick="openPageWheel()" aria-label="Page number (tap to choose a page, surah or juz)">
                 <button type="button" class="mushaf-go" id="mushaf-go-btn">Go</button>
             </label>
             <div class="mushaf-mode-group" id="mushaf-mode-group">
@@ -1877,7 +1881,7 @@
 
 <script>
     // --- Build version badge (mirrors sw.js CACHE name; bump both on release) ---
-    const APP_VERSION = 'v100';
+    const APP_VERSION = 'v101';
     // v96: the toolbar icons that used to be text characters (⬇ ⏸) rendered as colour emoji
     // boxes on iPhone/iPad while their siblings (↙ ↘ ▶) stayed plain. These are drawn as
     // SVG instead, white (currentColor) and the same size, so they match on every device.
@@ -4103,68 +4107,132 @@
         applyMushafReveal();
     }
 
-    // ── v79 (B): page wheel picker ──────────────────────────────────────────
+    // ── v79 (B) / v101: the "go to" wheel picker ────────────────────────────────────
+    // Tabs: Page (1–604), Surah (1–114) and Juz (1–30). Go opens the chosen page, or the
+    // first page of the chosen surah / juz; the audio selection follows that page exactly
+    // as for a page turn. The last tab used is remembered on this device.
     const PW_ROW = 34;              // must match --pw-row / .pw-item height in CSS
+    const PW_COUNT = { page: 604, surah: 114, juz: 30 };
     let pwSelected = 1;
+    let pwMode = (function () {
+        try { const v = localStorage.getItem('qp_jump_mode'); return PW_COUNT[v] ? v : 'page'; }
+        catch (e) { return 'page'; }
+    })();
+
+    // first mushaf page of a surah / juz (pages are themselves)
+    function wheelTargetPage(mode, n) {
+        if (mode === 'page') return n;
+        const r = unitRange[mode] && unitRange[mode].get(n);
+        return r ? allAyahs[r.first].page : mushafPage;
+    }
+
+    // which item the wheel should start on: the surah / juz of the selected ayah when it is
+    // on the open page (e.g. right after jumping to a surah that starts mid-page), else the
+    // surah / juz of the page's first ayah
+    function wheelCurrentItem(mode) {
+        if (mode === 'page') return mushafPage;
+        const sel = allAyahs[selStartIdx];
+        const a = (sel && sel.page === mushafPage) ? sel : pageInfo(mushafPage).first;
+        if (!a) return 1;
+        return mode === 'surah' ? a.surahNum : a.juz;
+    }
+
+    function buildWheel(wheel, mode) {
+        if (wheel.dataset.mode === mode) return;
+        let html = '';
+        for (let n = 1; n <= PW_COUNT[mode]; n++) {
+            let label = String(n);
+            if (mode === 'surah') {
+                const r = unitRange.surah.get(n);
+                const name = r ? allAyahs[r.first].surahName : '';
+                label = `${n}. ${name}<span class="pw-ar">${SURAH_NAMES_AR[n] || ''}</span>`;
+            } else if (mode === 'juz') {
+                label = `Juz ${n}`;
+            }
+            html += `<div class="pw-item" data-p="${n}">${label}</div>`;
+        }
+        wheel.innerHTML = html;
+        wheel.dataset.mode = mode;
+    }
+
+    function selectWheelItem(n) {
+        const wheel = document.getElementById('pw-wheel');
+        pwSelected = n;
+        [...wheel.children].forEach(el => el.classList.toggle('sel', +el.dataset.p === n));
+        updateWheelCaption(n);
+    }
+
+    function setWheelMode(mode) {
+        if (!PW_COUNT[mode]) return;
+        pwMode = mode;
+        try { localStorage.setItem('qp_jump_mode', mode); } catch (e) {}
+        document.querySelectorAll('#pw-tabs .seg-option').forEach(b => b.classList.toggle('selected', b.dataset.mode === mode));
+        const jumps = document.getElementById('pw-jumps');
+        if (jumps) jumps.style.display = mode === 'page' ? '' : 'none';
+        const wheel = document.getElementById('pw-wheel');
+        if (!wheel) return;
+        buildWheel(wheel, mode);
+        const n = wheelCurrentItem(mode);
+        wheel.scrollTop = (n - 1) * PW_ROW;
+        selectWheelItem(n);
+    }
 
     function openPageWheel() {
         const ov = document.getElementById('page-wheel-overlay');
         const wheel = document.getElementById('pw-wheel');
         if (!ov || !wheel) return;
-        if (!wheel.childElementCount) {
-            let html = '';
-            for (let p = 1; p <= 604; p++) html += `<div class="pw-item" data-p="${p}">${p}</div>`;
-            wheel.innerHTML = html;
+        if (!wheel.dataset.listening) {
             wheel.addEventListener('scroll', onWheelScroll, { passive: true });
+            wheel.dataset.listening = '1';
         }
         ov.classList.add('visible');
         // NOTE: the vertical padding lives in CSS (85px = (204-34)/2). Computing it
         // here read clientHeight while the sheet was still translateY(100%), got 0,
         // and left the wheel two rows off-centre. Wait for layout instead.
-        const centre = () => {
-            wheel.scrollTop = (mushafPage - 1) * PW_ROW;
-            pwSelected = mushafPage;
-            [...wheel.children].forEach(el => el.classList.toggle('sel', +el.dataset.p === mushafPage));
-            updateWheelCaption(mushafPage);
-        };
-        requestAnimationFrame(() => requestAnimationFrame(centre));
+        requestAnimationFrame(() => requestAnimationFrame(() => setWheelMode(pwMode)));
     }
 
     function onWheelScroll() {
         const wheel = document.getElementById('pw-wheel');
         if (!wheel) return;
-        const p = Math.min(604, Math.max(1, Math.round(wheel.scrollTop / PW_ROW) + 1));
-        if (p === pwSelected) return;
-        pwSelected = p;
-        [...wheel.children].forEach(el => el.classList.toggle('sel', +el.dataset.p === p));
-        updateWheelCaption(p);
+        const n = Math.min(PW_COUNT[pwMode], Math.max(1, Math.round(wheel.scrollTop / PW_ROW) + 1));
+        if (n === pwSelected) return;
+        selectWheelItem(n);
     }
 
-    function updateWheelCaption(p) {
+    function updateWheelCaption(n) {
         const cap = document.getElementById('pw-caption');
         if (!cap) return;
-        let txt = 'Page ' + p;
+        let txt = 'Page ' + n;
         try {
-            const { first, last } = pageInfo(p);
-            if (first && last) {
-                const range = first.surahNum === last.surahNum
-                    ? `${first.surahName} ${first.ayahNum}\u2013${last.ayahNum}`
-                    : `${first.surahName} ${first.ayahNum} \u2013 ${last.surahName} ${last.ayahNum}`;
-                txt = `Page ${p} \u00b7 Juz ${first.juz} \u00b7 ${range}`;
+            if (pwMode === 'surah') {
+                const r = unitRange.surah.get(n);
+                const f = allAyahs[r.first];
+                txt = `Surah ${n} \u00b7 ${f.surahName} \u00b7 ${r.last - r.first + 1} ayahs \u00b7 starts page ${f.page}`;
+            } else if (pwMode === 'juz') {
+                const r = unitRange.juz.get(n);
+                const f = allAyahs[r.first];
+                txt = `Juz ${n} \u00b7 starts page ${f.page} \u00b7 ${f.surahName} ${f.ayahNum}`;
+            } else {
+                const { first, last } = pageInfo(n);
+                if (first && last) {
+                    const range = first.surahNum === last.surahNum
+                        ? `${first.surahName} ${first.ayahNum}\u2013${last.ayahNum}`
+                        : `${first.surahName} ${first.ayahNum} \u2013 ${last.surahName} ${last.ayahNum}`;
+                    txt = `Page ${n} \u00b7 Juz ${first.juz} \u00b7 ${range}`;
+                }
             }
         } catch (e) {}
         cap.textContent = txt;
     }
 
-    // v80: jump by 10/100 pages. Selection updates immediately and the wheel
-    // scrolls smoothly to it (scroll-snap lands it centred).
+    // v80: jump by 10/100 pages (Page tab only). Selection updates immediately and
+    // the wheel scrolls smoothly to it (scroll-snap lands it centred).
     function jumpWheelPages(n) {
         const wheel = document.getElementById('pw-wheel');
-        if (!wheel) return;
+        if (!wheel || pwMode !== 'page') return;
         const target = Math.min(604, Math.max(1, pwSelected + n));
-        pwSelected = target;
-        [...wheel.children].forEach(el => el.classList.toggle('sel', +el.dataset.p === target));
-        updateWheelCaption(target);
+        selectWheelItem(target);
         wheel.scrollTo({ top: (target - 1) * PW_ROW, behavior: 'smooth' });
     }
 
@@ -4174,10 +4242,22 @@
     }
 
     function commitWheelPage() {
-        const p = pwSelected;
+        const mode = pwMode, n = pwSelected;
+        const p = wheelTargetPage(mode, n);
         closePageWheel();
         showMushafPage(p);
         mushafSyncAudioToPage(p);
+        // A surah / juz can start part-way down its page (Al-Kahf starts after the end of
+        // Al-Israa on page 293). Start the audio selection at its first ayah, so Play does
+        // not begin with the previous surah; it still runs to the end of the page.
+        const r = mode !== 'page' && unitRange[mode] && unitRange[mode].get(n);
+        if (r && r.first !== selStartIdx && allAyahs[r.first].page === p && r.first <= selEndIdx) {
+            selStartIdx = r.first;
+            persistSelection();
+            populateDropdowns();
+            updateLocationBar();
+            if (isPlaying) restartPlaybackFromSelection();
+        }
     }
 
     function wheelTypeInstead() {
@@ -5441,13 +5521,18 @@
 
 <!-- Page wheel picker (v79) -->
 <div class="help-overlay" id="page-wheel-overlay" onclick="if (event.target === this) closePageWheel()">
-    <div class="page-wheel-sheet" role="dialog" aria-label="Choose page">
+    <div class="page-wheel-sheet" role="dialog" aria-label="Go to a page, surah or juz">
+        <div class="segmented-control pw-tabs" id="pw-tabs">
+            <button type="button" class="seg-option selected" data-mode="page" onclick="setWheelMode('page')">Page</button>
+            <button type="button" class="seg-option" data-mode="surah" onclick="setWheelMode('surah')">Surah</button>
+            <button type="button" class="seg-option" data-mode="juz" onclick="setWheelMode('juz')">Juz</button>
+        </div>
         <div class="pw-head">
             <span class="pw-caption" id="pw-caption">Page 1</span>
             <button type="button" class="help-close" onclick="closePageWheel()" aria-label="Close">✕</button>
         </div>
         <div class="pw-body"><div class="pw-wheel" id="pw-wheel"></div></div>
-        <div class="pw-jumps">
+        <div class="pw-jumps" id="pw-jumps">
             <button type="button" class="pw-jump" onclick="jumpWheelPages(-100)">−100</button>
             <button type="button" class="pw-jump" onclick="jumpWheelPages(-10)">−10</button>
             <button type="button" class="pw-jump" onclick="jumpWheelPages(10)">+10</button>
@@ -5551,7 +5636,7 @@
             <div class="help-section"><div class="help-title">📖 Mushaf pages</div>
                 <div class="help-row"><code>← / → keys</code><span>Next / previous page</span></div>
                 <div class="help-row"><code>swipe ←/→</code><span>Next / previous page</span></div>
-                <div class="help-row"><code>page number + Go</code><span>Jump to any page (1–604)</span></div>
+                <div class="help-row"><code>tap the page number</code><span>Choose a Page (1–604), Surah (1–114) or Juz (1–30), then Go</span></div>
             </div>
             <div class="help-section"><div class="help-title">🧠 Study (cloze)</div>
                 <div class="help-row"><code>Space</code><span>Reveal the whole next ayah</span></div>
