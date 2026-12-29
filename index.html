@@ -1881,7 +1881,7 @@
 
 <script>
     // --- Build version badge (mirrors sw.js CACHE name; bump both on release) ---
-    const APP_VERSION = 'v102';
+    const APP_VERSION = 'v103';
     // v96: the toolbar icons that used to be text characters (⬇ ⏸) rendered as colour emoji
     // boxes on iPhone/iPad while their siblings (↙ ↘ ▶) stayed plain. These are drawn as
     // SVG instead, white (currentColor) and the same size, so they match on every device.
@@ -2980,6 +2980,13 @@
         return m;
     }
 
+    // v103: word text comes from api.qurancdn.com (and its cached copy in localStorage), so
+    // it is inserted as TEXT, never as HTML: a bad or tampered response cannot run code here.
+    function escapeHtml(str) {
+        return String(str == null ? '' : str).replace(/[&<>"']/g, c =>
+            ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    }
+
     function mushafLineHtml(words, fs, fontFamily, isClassic, isSurahEnd) {
         let lineHtml = `<div class="mf-line${isSurahEnd ? ' mf-line-end' : ''}" style="font-size:${fs}px;${fontFamily ? `font-family:${fontFamily};` : ''}">`;
         let curVerse = null;
@@ -2997,14 +3004,15 @@
             }
         };
         for (const w of words) {
-            const vkey = w.surah + ':' + w.ayah;
+            const sNum = parseInt(w.surah, 10) || 0, aNum = parseInt(w.ayah, 10) || 0;
+            const vkey = sNum + ':' + aNum;
             if (vkey !== curVerse) { flush(); curVerse = vkey; }
             // words joined by spaces so text-align:justify can stretch the line to
             // full width (reproduces the printed kashida layout); the font's own
             // inter-word advances stay intact, justify adds the missing stretch.
             frag += w.type === 'end'
-                ? `<span class="mf-end">﴿${toArabicDigits(w.ayah)}﴾</span>`
-                : w.text + ' ';
+                ? `<span class="mf-end">﴿${toArabicDigits(aNum)}﴾</span>`
+                : escapeHtml(w.text) + ' ';
         }
         flush();
         lineHtml += '</div>';
